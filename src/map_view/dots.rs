@@ -310,6 +310,12 @@ mod tests {
         let d = ghsl_source().descriptor().clone();
         map.update(&mut app, |v, cx| v.set_dot_density_source("pop", Arc::new(Failing(d)), DotStyle::default(), cx));
         let globe = crate::render::globe::GlobeCover::FLAT;
+        // No key can fail before this, so a key's backoff ends no earlier
+        // than `FAILED_BACKOFF` after it. The loop below can take over a
+        // second on a loaded machine; the bound allows that. (Past the
+        // whole backoff the first keys expire and are asked for again, so
+        // the test still needs the loop to finish within it.)
+        let started = crate::timing::Instant::now();
         // Every wanted key is asked for (four at a time) and fails.
         let deadline = crate::exec::Instant::now() + std::time::Duration::from_secs(20);
         loop {
@@ -329,7 +335,9 @@ mod tests {
             let now = crate::timing::Instant::now();
             assert!(!v.dot_layers.frame(v.camera_control.camera(), &globe, now), "failed keys back off: no work");
             let wait = v.dot_layers.next_retry(now).expect("a retry is due");
-            assert!(wait <= crate::overlay::dotgrid::layer::FAILED_BACKOFF && wait > std::time::Duration::from_secs(4));
+            let backoff = crate::overlay::dotgrid::layer::FAILED_BACKOFF;
+            let earliest = backoff.saturating_sub(now.duration_since(started));
+            assert!(wait <= backoff && wait >= earliest, "wait {wait:?} outside {earliest:?}..={backoff:?}");
             assert_eq!(v.dot_stats("pop").unwrap().last_error, Some("io"));
             // Past the backoff the keys are asked for again.
             let later = crate::timing::Instant::from(crate::exec::Instant::now() + std::time::Duration::from_secs(6));

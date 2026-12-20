@@ -118,6 +118,8 @@ use world_dots_panel::{mix_at, EPOCH_ANIMATION};
 // shell's `DemoKeys` rather than being a `DemoShell`.
 use swat_maps_kit::shell;
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -1878,14 +1880,17 @@ fn windowed(args: Args, process_start: Instant) {
 
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        let mut roots = None;
-        cx.open_window(
+        // `open_window` builds the window on a later turn (gpui-pre 0.3.16):
+        // the root and map are handed out through `roots`.
+        let roots: Rc<RefCell<Option<(Entity<DemoRoot>, Entity<MapView>)>>> = Rc::default();
+        let slot = roots.clone();
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some("World dots".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |_window, cx| {
+            move |_window, cx| {
                 let (basemap_style, tiles, sprites, source, style) = init.take().expect("one window");
                 let map = cx.new(|_| {
                     let mut view = MapView::new(at.lon, at.lat, at.zoom, 1280.0, 800.0, basemap_style, tiles, handle);
@@ -1904,128 +1909,133 @@ fn windowed(args: Args, process_start: Instant) {
                 let label = synthetic.then_some(SYNTHETIC_LABEL);
                 let counter = counter_text(None, note_for_root.as_deref());
                 let root = cx.new(|cx| DemoRoot { epochs: epochs.clone(), ..DemoRoot::new(map.clone(), counter, label, true, cx) });
-                roots = Some((root.clone(), map));
+                *slot.borrow_mut() = Some((root.clone(), map));
                 root
             },
-        )
-        .expect("failed to open window");
-        // Frontmost, or the window server never asks it to paint.
-        cx.activate(true);
-        let (root, map) = roots.expect("the window was built");
-        let opened = Instant::now();
-
-        if pan {
-            let map = map.clone();
-            cx.spawn(async move |cx| {
-                let started = Instant::now();
-                loop {
-                    cx.background_executor().timer(Duration::from_millis(16)).await;
-                    let t = started.elapsed().as_secs_f64();
-                    let lon = at.lon + 6.0 * (t * 0.25).sin();
-                    let lat = at.lat + 2.0 * (t * 0.17).sin();
-                    map
-                        .update(cx, |view, cx| {
-                            view.set_camera(lon, lat, at.zoom);
-                            cx.notify();
-                        });
-                }
-            })
-            .detach();
-        }
-        if sweep {
-            zoom_sweep_task(map.clone(), at, cx);
-        }
-        if let Some(n) = animate_epochs {
-            epochs_task(map.clone(), at, pitch, n, cx);
-        }
-
+        );
         cx.spawn(async move |cx| {
-            let mut first_dots: Option<Duration> = None;
-            let mut last_counter = Instant::now();
-            let mut last_report = Instant::now();
-            let mut last_paints = gpui_maps::render::paint_census().paints_submitted;
-            let (mut gpu_max, mut rss_max) = (0u64, 0u64);
-            #[allow(unused_mut, unused_variables)]
-            let mut pan_window: Option<(Instant, u64)> = None;
-            loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
-                let stats = map.read_with(cx, |v, _| v.dot_stats(LAYER));
-                if let Some(s) = stats {
-                    gpu_max = gpu_max.max(s.gpu_bytes);
-                }
-                rss_max = rss_max.max(gpui_maps::render::rss_bytes());
-                if first_dots.is_none() && stats.is_some_and(|s| s.dots_drawn > 0) {
-                    let t = process_start.elapsed();
-                    first_dots = Some(t);
-                    println!(
-                        "first dots: {:.0} ms after process start ({:.0} ms after the window opened)",
-                        t.as_secs_f64() * 1e3,
-                        opened.elapsed().as_secs_f64() * 1e3
-                    );
-                    gate("dots.first_dots_ms", t.as_secs_f64() * 1e3, "ms");
-                }
-                if last_counter.elapsed() >= Duration::from_millis(250) {
-                    last_counter = Instant::now();
-                    let text = map.read_with(cx, |v, _| counter_line(v, note.as_deref()));
-                    root.update(cx, |r, cx| {
-                        if r.counter != text {
-                            r.counter = text;
-                            cx.notify();
+            open.await.expect("failed to open window");
+            cx.update(|cx| {
+                // Frontmost, or the window server never asks it to paint.
+                cx.activate(true);
+                let (root, map) = roots.take().expect("the window was built");
+                let opened = Instant::now();
+
+                if pan {
+                    let map = map.clone();
+                    cx.spawn(async move |cx| {
+                        let started = Instant::now();
+                        loop {
+                            cx.background_executor().timer(Duration::from_millis(16)).await;
+                            let t = started.elapsed().as_secs_f64();
+                            let lon = at.lon + 6.0 * (t * 0.25).sin();
+                            let lat = at.lat + 2.0 * (t * 0.17).sin();
+                            map
+                                .update(cx, |view, cx| {
+                                    view.set_camera(lon, lat, at.zoom);
+                                    cx.notify();
+                                });
                         }
-                    });
+                    })
+                    .detach();
                 }
-                if last_report.elapsed() >= Duration::from_secs(5) {
-                    let secs = last_report.elapsed().as_secs_f64();
-                    last_report = Instant::now();
-                    let census = gpui_maps::render::paint_census();
-                    let fps = (census.paints_submitted - last_paints) as f64 / secs;
-                    last_paints = census.paints_submitted;
-                    let a = allocation_stats();
-                    if let Some(s) = stats {
-                        println!(
-                            "[{:>5.1}s] {fps:.1} fps | {} dots, ppd {:.1}, level {}, tiles {}/{} ({} stand-ins), dot gpu {:.1} MB, errors {} {:?} | draws total {} | rss {:.0} MB | drawn {} gpu {} slots {} pop {:.0} M built {:.1}..{:.1} in view {} people {} dots",
-                            opened.elapsed().as_secs_f64(),
-                            thousands(s.dots_drawn),
-                            s.ppd,
-                            s.level,
-                            s.tiles_ready,
-                            s.tiles_wanted,
-                            s.standin_tiles,
-                            s.gpu_bytes as f64 / 1e6,
-                            s.source_errors,
-                            s.last_error,
-                            a.draw_calls_total,
-                            a.rss_bytes as f64 / 1e6,
-                            s.tiles_drawn,
-                            s.gpu_tiles,
-                            thousands(s.slots_drawn),
-                            s.pop_drawn / 1e6,
-                            s.built_min,
-                            s.built_max,
-                            people_text(s.people_in_view),
-                            thousands(s.dots_in_view)
-                        );
+                if sweep {
+                    zoom_sweep_task(map.clone(), at, cx);
+                }
+                if let Some(n) = animate_epochs {
+                    epochs_task(map.clone(), at, pitch, n, cx);
+                }
+
+                cx.spawn(async move |cx| {
+                    let mut first_dots: Option<Duration> = None;
+                    let mut last_counter = Instant::now();
+                    let mut last_report = Instant::now();
+                    let mut last_paints = gpui_maps::render::paint_census().paints_submitted;
+                    let (mut gpu_max, mut rss_max) = (0u64, 0u64);
+                    #[allow(unused_mut, unused_variables)]
+                    let mut pan_window: Option<(Instant, u64)> = None;
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(16)).await;
+                        let stats = map.read_with(cx, |v, _| v.dot_stats(LAYER));
+                        if let Some(s) = stats {
+                            gpu_max = gpu_max.max(s.gpu_bytes);
+                        }
+                        rss_max = rss_max.max(gpui_maps::render::rss_bytes());
+                        if first_dots.is_none() && stats.is_some_and(|s| s.dots_drawn > 0) {
+                            let t = process_start.elapsed();
+                            first_dots = Some(t);
+                            println!(
+                                "first dots: {:.0} ms after process start ({:.0} ms after the window opened)",
+                                t.as_secs_f64() * 1e3,
+                                opened.elapsed().as_secs_f64() * 1e3
+                            );
+                            gate("dots.first_dots_ms", t.as_secs_f64() * 1e3, "ms");
+                        }
+                        if last_counter.elapsed() >= Duration::from_millis(250) {
+                            last_counter = Instant::now();
+                            let text = map.read_with(cx, |v, _| counter_line(v, note.as_deref()));
+                            root.update(cx, |r, cx| {
+                                if r.counter != text {
+                                    r.counter = text;
+                                    cx.notify();
+                                }
+                            });
+                        }
+                        if last_report.elapsed() >= Duration::from_secs(5) {
+                            let secs = last_report.elapsed().as_secs_f64();
+                            last_report = Instant::now();
+                            let census = gpui_maps::render::paint_census();
+                            let fps = (census.paints_submitted - last_paints) as f64 / secs;
+                            last_paints = census.paints_submitted;
+                            let a = allocation_stats();
+                            if let Some(s) = stats {
+                                println!(
+                                    "[{:>5.1}s] {fps:.1} fps | {} dots, ppd {:.1}, level {}, tiles {}/{} ({} stand-ins), dot gpu {:.1} MB, errors {} {:?} | draws total {} | rss {:.0} MB | drawn {} gpu {} slots {} pop {:.0} M built {:.1}..{:.1} in view {} people {} dots",
+                                    opened.elapsed().as_secs_f64(),
+                                    thousands(s.dots_drawn),
+                                    s.ppd,
+                                    s.level,
+                                    s.tiles_ready,
+                                    s.tiles_wanted,
+                                    s.standin_tiles,
+                                    s.gpu_bytes as f64 / 1e6,
+                                    s.source_errors,
+                                    s.last_error,
+                                    a.draw_calls_total,
+                                    a.rss_bytes as f64 / 1e6,
+                                    s.tiles_drawn,
+                                    s.gpu_tiles,
+                                    thousands(s.slots_drawn),
+                                    s.pop_drawn / 1e6,
+                                    s.built_min,
+                                    s.built_max,
+                                    people_text(s.people_in_view),
+                                    thousands(s.dots_in_view)
+                                );
+                            }
+                        }
+                        // MG-11's pan window: from 3 s after the first dots to the quit.
+                        #[cfg(feature = "probe")]
+                        if pan && pan_window.is_none() && first_dots.is_some_and(|t| process_start.elapsed() >= t + Duration::from_secs(3)) {
+                            pan_window = Some((Instant::now(), allocation_stats().draw_calls_total));
+                            (gpu_max, rss_max) = (0, 0);
+                            gpui_maps::render::zoom_probe::start("pan steady");
+                        }
+                        if quit_after.is_some_and(|q| opened.elapsed().as_secs_f64() >= q) {
+                            #[cfg(feature = "probe")]
+                            if let Some((opened, draws)) = pan_window.take() {
+                                gpui_maps::render::zoom_probe::stop();
+                                report_frames("pan", opened.elapsed().as_secs_f64(), allocation_stats().draw_calls_total - draws, rss_max, gpu_max);
+                                mask_line();
+                            }
+                            println!("quit after {:.0}s; peak rss {:.0} MB", opened.elapsed().as_secs_f64(), peak_rss_bytes() as f64 / 1e6);
+                            cx.update(|cx| cx.quit());
+                            return;
+                        }
                     }
-                }
-                // MG-11's pan window: from 3 s after the first dots to the quit.
-                #[cfg(feature = "probe")]
-                if pan && pan_window.is_none() && first_dots.is_some_and(|t| process_start.elapsed() >= t + Duration::from_secs(3)) {
-                    pan_window = Some((Instant::now(), allocation_stats().draw_calls_total));
-                    (gpu_max, rss_max) = (0, 0);
-                    gpui_maps::render::zoom_probe::start("pan steady");
-                }
-                if quit_after.is_some_and(|q| opened.elapsed().as_secs_f64() >= q) {
-                    #[cfg(feature = "probe")]
-                    if let Some((opened, draws)) = pan_window.take() {
-                        gpui_maps::render::zoom_probe::stop();
-                        report_frames("pan", opened.elapsed().as_secs_f64(), allocation_stats().draw_calls_total - draws, rss_max, gpu_max);
-                        mask_line();
-                    }
-                    println!("quit after {:.0}s; peak rss {:.0} MB", opened.elapsed().as_secs_f64(), peak_rss_bytes() as f64 / 1e6);
-                    cx.update(|cx| cx.quit());
-                    return;
-                }
-            }
+                })
+                .detach();
+            });
         })
         .detach();
     });

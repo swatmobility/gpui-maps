@@ -324,18 +324,23 @@ fn windowed(choice: Option<panel::Choice>) {
     let choice = choice.or_else(panel::choice_from_env).unwrap_or(panel::Choice::Bundled);
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        cx.open_window(
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some("Cloud GeoTIFF".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let built = panel::build_with(&env, choice, window, cx).expect("cog panel");
                 built.view.downcast::<panel::CogRoot>().unwrap_or_else(|_| panic!("the panel root is a CogRoot"))
             },
-        )
-        .expect("failed to open window");
+        );
+        // `open_window` builds the window on a later turn (gpui-pre 0.3.16);
+        // a demo the perf gate runs must still fail loudly when it cannot open.
+        cx.spawn(async move |_| {
+            open.await.expect("failed to open window");
+        })
+        .detach();
     });
     drop(runtime);
 }

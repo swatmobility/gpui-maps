@@ -61,6 +61,8 @@
 //!    `z-x-y`, so s2cloudless JPEG is never handed to a reader expecting
 //!    Mapbox JPEG.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{App, TitlebarOptions, WindowBounds, WindowOptions};
@@ -175,12 +177,13 @@ fn main() {
             build: env!("GPUI_MAPS_BUILD_NUMBER"),
         });
 
-        // Set inside the (non-`move`) window-building closure below, read
-        // right after the window opens -- the same pattern
-        // `demos/us_block_groups.rs`'s `windowed` uses for `map_entity`.
-        let mut pan_map: Option<(gpui::WeakEntity<gpui_maps::map_view::MapView>, (f64, f64, f64))> = None;
+        // Set inside the window-building closure below, read once the
+        // window has opened (`open_window` builds it on a later turn,
+        // gpui-pre 0.3.16).
+        let pan_map: Rc<RefCell<Option<(gpui::WeakEntity<gpui_maps::map_view::MapView>, (f64, f64, f64))>>> = Rc::default();
+        let slot = pan_map.clone();
 
-        cx.open_window(
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions {
@@ -189,10 +192,10 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let built = panel::build(&env, window, cx).expect("basic_map panel");
                 if let Some(map) = built.map.as_ref() {
-                    pan_map = Some((map.clone(), built.start));
+                    *slot.borrow_mut() = Some((map.clone(), built.start));
                 }
                 if let (Some(pending), Some(map)) =
                     (pending_debug_calls.take(), built.map.as_ref().and_then(|m| m.upgrade()))
@@ -208,56 +211,62 @@ fn main() {
                     .downcast::<shell::DemoShell>()
                     .unwrap_or_else(|_| panic!("basic_map's panel root is a DemoShell"))
             },
-        )
-        .expect("failed to open window");
+        );
+        cx.spawn(async move |cx| {
+            open.await.expect("failed to open window");
+            cx.update(|cx| {
+                let pan_map = pan_map.take();
 
-        // `--pan --quit-after SECS`: the same shape as
-        // `demos/us_block_groups.rs`'s own `--pan --quit-after` -- a
-        // scripted drift starting once the first frame has painted, a
-        // `kit::PanGate` opened 5 s later (load and first bakes excluded),
-        // reported and quit at `quit_after`. Without `--pan`, nothing here
-        // runs and the window behaves exactly as it always did.
-        if pan {
-            if let Some((map, start)) = pan_map {
-                cx.spawn(async move |cx| {
-                    let started = Instant::now();
-                    // Bounded by `quit_after` (or 30s with none): an
-                    // occluded or never-frontmost window never paints, and
-                    // this must not hang the process forever waiting for a
-                    // frame that is never coming (feedback_bound_every_poll_loop).
-                    let paint_deadline =
-                        quit_after.map(|s| Duration::from_secs_f64(s.max(0.0))).unwrap_or(Duration::from_secs(30));
-                    while gpui_maps::render::allocation_stats().draw_calls_total == 0
-                        && started.elapsed() < paint_deadline
-                    {
-                        cx.background_executor().timer(Duration::from_millis(50)).await;
+                // `--pan --quit-after SECS`: the same shape as
+                // `demos/us_block_groups.rs`'s own `--pan --quit-after` -- a
+                // scripted drift starting once the first frame has painted, a
+                // `kit::PanGate` opened 5 s later (load and first bakes excluded),
+                // reported and quit at `quit_after`. Without `--pan`, nothing here
+                // runs and the window behaves exactly as it always did.
+                if pan {
+                    if let Some((map, start)) = pan_map {
+                        cx.spawn(async move |cx| {
+                            let started = Instant::now();
+                            // Bounded by `quit_after` (or 30s with none): an
+                            // occluded or never-frontmost window never paints, and
+                            // this must not hang the process forever waiting for a
+                            // frame that is never coming (feedback_bound_every_poll_loop).
+                            let paint_deadline =
+                                quit_after.map(|s| Duration::from_secs_f64(s.max(0.0))).unwrap_or(Duration::from_secs(30));
+                            while gpui_maps::render::allocation_stats().draw_calls_total == 0
+                                && started.elapsed() < paint_deadline
+                            {
+                                cx.background_executor().timer(Duration::from_millis(50)).await;
+                            }
+                            cx.update(|cx| kit::pan_task(map, start, cx));
+                            let gate_at = Duration::from_secs(5);
+                            if started.elapsed() < gate_at {
+                                cx.background_executor().timer(gate_at - started.elapsed()).await;
+                            }
+                            let gate = kit::PanGate::open();
+                            if let Some(secs) = quit_after {
+                                let target = Duration::from_secs_f64(secs.max(0.0));
+                                if started.elapsed() < target {
+                                    cx.background_executor().timer(target - started.elapsed()).await;
+                                }
+                                gate.report("pan");
+                                println!("quit after {secs}s; peak rss {}", kit::gb(kit::peak_rss_bytes()));
+                                cx.update(|cx| cx.quit());
+                            }
+                        })
+                        .detach();
                     }
-                    cx.update(|cx| kit::pan_task(map, start, cx));
-                    let gate_at = Duration::from_secs(5);
-                    if started.elapsed() < gate_at {
-                        cx.background_executor().timer(gate_at - started.elapsed()).await;
-                    }
-                    let gate = kit::PanGate::open();
-                    if let Some(secs) = quit_after {
-                        let target = Duration::from_secs_f64(secs.max(0.0));
-                        if started.elapsed() < target {
-                            cx.background_executor().timer(target - started.elapsed()).await;
-                        }
-                        gate.report("pan");
+                } else if let Some(secs) = quit_after {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(Duration::from_secs_f64(secs.max(0.0))).await;
                         println!("quit after {secs}s; peak rss {}", kit::gb(kit::peak_rss_bytes()));
                         cx.update(|cx| cx.quit());
-                    }
-                })
-                .detach();
-            }
-        } else if let Some(secs) = quit_after {
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_secs_f64(secs.max(0.0))).await;
-                println!("quit after {secs}s; peak rss {}", kit::gb(kit::peak_rss_bytes()));
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        }
+                    })
+                    .detach();
+                }
+            });
+        })
+        .detach();
     });
 
     std::mem::forget(runtime);

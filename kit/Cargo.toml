@@ -7,6 +7,7 @@
 name = "swat-maps-kit"
 version = "0.0.0"
 edition = "2021"
+rust-version = "1.100"  # gpui-pre 0.3.16 uses str::trim_prefix
 publish = false
 
 [features]
@@ -37,9 +38,9 @@ type_complexity = "allow"
 
 [dependencies]
 gpui-maps = { path = "..", default-features = false }
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui-component = "=0.10.0"
-gpui-kit-assets = "=0.10.0"
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-component = "=0.13.0"
+gpui-kit-assets = "=0.13.0"
 gpui-agentic-http = { path = "../gpui-agentic-http" }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -70,5 +71,5 @@ objc2-core-graphics = { version = "0.3.2", features = ["std", "CGEvent", "CGEven
 objc2-foundation = { version = "0.3.2", features = ["std", "NSString"] }
 
 [dev-dependencies]
-gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.16", features = ["test-support"] }
 wiremock = "0.6"

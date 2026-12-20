@@ -18,6 +18,6 @@ fn main() {
             },
             |_window, cx| cx.new(|_cx| Smoke),
         )
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 }

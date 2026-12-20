@@ -19,6 +19,7 @@
 //! tracks and stations as one collection with the panel's one paint
 //! declaration; station names (their own source in the panel) are not in it.
 
+use gpui::TaskExt as _;
 use std::path::{Path, PathBuf};
 
 use gpui::{px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
@@ -74,7 +75,7 @@ fn main() {
                     .unwrap_or_else(|_| panic!("overlay_features's panel root is an OverlayPanel"))
             },
         )
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 
     std::mem::forget(runtime);

@@ -9,6 +9,34 @@ All notable changes to SWAT Maps for GPUI are recorded here. The crates
 follow [Semantic Versioning](https://semver.org); while they are on `0.x`, a
 minor version may break the API (see `docs/versioning.md`).
 
+## Unreleased
+
+## 0.9.2
+
+gpui-pre 0.3.16 and Rust 1.100. The map's own API only grows; an app moves
+its gpui pin to take this release. An app that pins gpui-pre `=0.3.12`
+exactly stays on 0.9.1 (Cargo picks the newest release that fits its
+pins). An app with a caret `gpui-pre = "0.3"` moves to 0.3.16 on its next
+`cargo update`, and must make the `open_window` change below. An app that
+also links gpui-component moves it to `=0.13.0`, the gpui-kit built on
+0.3.16.
+
+- **Apps change their gpui pin: gpui-pre `=0.3.16`.** Pin `gpui-pre` and
+  `gpui-pre-platform` at `=0.3.16` (was `=0.3.12`) so the app and the map
+  link one gpui. It needs Rust 1.100 or newer. In 0.3.16 `open_window`
+  returns a `Task` and builds the window on a later turn: await it, or call
+  `.detach_and_log_err(cx)`, and read the window's view once the task
+  resolves (`WindowHandle::entity`). On the web, gpui's canvas now honours
+  a transparent window background (Zed #67631).
+- `MapView::screen_projector`: a `ScreenProjector` for the current camera,
+  projecting many places to screen pixels (off-screen ones too) with the
+  frame set up once; `draw`'s `feature_ids_at` uses it.
+- `MapView::press_shift`: whether Shift was held at the last left press, for a
+  host telling a Shift+drag from a `FeatureDragEvent::DragStart`.
+- Draw: in direct select, a Shift+drag on an unselected vertex adds it to
+  the selected vertices and drags them all, as in Mapbox GL Draw
+  (`DrawState::drag_start_shift`).
+
 ## 0.9.1
 
 Draggable features, and a full Mapbox GL Draw analogue for drawing and

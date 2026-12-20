@@ -2,6 +2,7 @@
 //! the panel the gallery also shows (`streets`), in
 //! `kit/src/panels/streets.rs`; this file is its standalone window.
 
+use gpui::TaskExt as _;
 use gpui::{px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 
 use swat_maps_kit::kit;
@@ -55,7 +56,7 @@ fn main() {
                     .unwrap_or_else(|_| panic!("mapbox_streets_demo's panel root is a FocusedMap"))
             },
         )
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 
     std::mem::forget(runtime);

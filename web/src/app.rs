@@ -6406,6 +6406,14 @@ pub fn map_dot_stats_json() -> String {
 async fn load_overlay_demo(app: Rc<RefCell<MapApp>>) {
     let overlay = query_param("overlay");
     let points = query_param("points").and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+    // How far the sample points scatter, in degrees: 0.3 (a city) unless
+    // `points_spread` says more (40 spreads them over a continent). Capped
+    // at 120: the scatter reaches about 0.68 x spread in longitude, which
+    // the tile math does not wrap, so a wider one lands off the world.
+    let spread = query_param("points_spread")
+        .and_then(|s| s.parse::<f64>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .map_or(0.3, |s| s.min(120.0));
     if overlay.is_none() && points == 0 {
         return;
     }
@@ -6450,7 +6458,7 @@ async fn load_overlay_demo(app: Rc<RefCell<MapApp>>) {
             .and_then(|()| {
                 a.overlays.set_points(
                     crate::overlay::host::DEMO_POINT_SOURCE,
-                    &crate::overlay::host::sample_points(lon, lat, points, 0.3, 11),
+                    &crate::overlay::host::sample_points(lon, lat, points, spread, 11),
                     &crate::overlay::host::FeaturePaint {
                         circle_radius: 5.0,
                         circle_color: crate::style::Rgba { r: 0.11, g: 0.42, b: 0.78, a: 0.9 },

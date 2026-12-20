@@ -40,6 +40,7 @@
 //! `docs/OFFLINE.md` covers where to get an archive, what a region costs on
 //! disk, and what offline does *not* buy you.
 
+use gpui::TaskExt as _;
 use gpui::{App, TitlebarOptions, WindowBounds, WindowOptions};
 
 use swat_maps_kit::window;
@@ -98,7 +99,7 @@ fn main() {
                     .unwrap_or_else(|_| panic!("offline_map's panel root is a FocusedMap"))
             },
         )
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 
     std::mem::forget(runtime);

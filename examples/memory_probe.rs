@@ -1277,7 +1277,7 @@ mod child {
                 origin: gpui::point(px(0.0), px(38.0)),
                 size: size(px(width as f32), px(height as f32)),
             };
-            cx.open_window(
+            let open = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     ..Default::default()
@@ -1308,9 +1308,11 @@ mod child {
                     report_caches_once_settled(view.clone(), compiled_layers, width, height, cx);
                     view
                 },
-            )
-            .expect("failed to open window");
+            );
 
+            // `open_window` builds the window on a later turn (gpui-pre
+            // 0.3.16), so the activation below waits for it.
+            //
             // The window must be FRONTMOST, not merely open, or this
             // measures nothing. macOS stops delivering frames to an
             // occluded window, and the child is launched from a terminal
@@ -1323,7 +1325,11 @@ mod child {
             // no real map ever would -- and the settle detector's
             // non-zero guard correctly refuses to report it, so the
             // symptom is an UNSETTLED run with 0 tiles and a 790 MB heap.
-            cx.activate(true);
+            cx.spawn(async move |cx| {
+                open.await.expect("failed to open window");
+                cx.update(|cx| cx.activate(true));
+            })
+            .detach();
         });
 
         std::mem::forget(runtime);

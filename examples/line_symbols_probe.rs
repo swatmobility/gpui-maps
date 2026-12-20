@@ -308,17 +308,16 @@ fn window(args: Args) {
 
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        let mut map = None;
         let (zoom, bearing, pitch) = (args.zoom, args.bearing, args.pitch);
-        cx.open_window(
+        let style = init.take().expect("one window");
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some("Line symbols probe".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |_window, cx| {
-                let style = init.take().expect("one window");
-                let view = cx.new(|_| {
+            move |_window, cx| {
+                cx.new(|_| {
                     let mut view =
                         MapView::new(CENTER.0, CENTER.1, zoom, 1280.0, 800.0, style, kit::openfreemap_planet(), handle);
                     view.jump_to(gpui_maps::camera_control::CameraTarget {
@@ -328,134 +327,139 @@ fn window(args: Args) {
                     });
                     view.add_image("chevron", chevron(), 2.0, false);
                     view
-                });
-                map = Some(view.clone());
-                view
+                })
             },
-        )
-        .expect("failed to open window");
-        cx.activate(true);
-        let map = map.expect("the window was built");
-
+        );
+        // `open_window` builds the window on a later turn (gpui-pre 0.3.16).
         cx.spawn(async move |cx| {
-            let draws = || gpui_maps::render::allocation_stats().draw_calls_total;
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while draws() == 0 {
-                if Instant::now() > deadline {
-                    println!("{prefix}: NOTHING PAINTED in 30 s (locked screen or a background window?); void");
+            let window = open.await.expect("failed to open window");
+            cx.update(|cx| {
+                // Frontmost, or the window server never asks it to paint.
+                cx.activate(true);
+                let map = window.entity(cx).expect("the window was built");
+
+                cx.spawn(async move |cx| {
+                    let draws = || gpui_maps::render::allocation_stats().draw_calls_total;
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    while draws() == 0 {
+                        if Instant::now() > deadline {
+                            println!("{prefix}: NOTHING PAINTED in 30 s (locked screen or a background window?); void");
+                            cx.update(|cx| cx.quit());
+                            return;
+                        }
+                        cx.background_executor().timer(Duration::from_millis(50)).await;
+                    }
+                    // Let the basemap's first cover settle before the push.
+                    cx.background_executor().timer(Duration::from_secs(2)).await;
+
+                    let lines = routes(args.km);
+                    let vertices: usize = lines.iter().map(Vec::len).sum();
+                    let (push_ms, gen_ms, arrows) = map.update(cx, |view, cx| {
+                        let started = Instant::now();
+                        let parts: Vec<[&[[f64; 2]]; 1]> = lines.iter().map(|l| [l.as_slice()]).collect();
+                        let line_features: Vec<FeatureInput<'_>> = parts
+                            .iter()
+                            .map(|p| FeatureInput { id: None, geometry: GeometryInput::Line(p), paint: line_paint() })
+                            .collect();
+                        if args.arm == "declared" {
+                            view.declare_source_symbols("routes", Some(&declaration(args.spacing))).expect("declares");
+                        }
+                        view.set_source_from("routes", &line_features, cx).expect("push routes");
+                        let mut gen_ms = 0.0;
+                        let mut arrows = 0;
+                        if args.arm == "points" {
+                            let generated = Instant::now();
+                            let points = arrow_points(&lines);
+                            let coords: Vec<[[f64; 2]; 1]> = points.iter().map(|(p, _)| [*p]).collect();
+                            let features: Vec<FeatureInput<'_>> = points
+                                .iter()
+                                .zip(&coords)
+                                .map(|((_, rotate), c)| FeatureInput {
+                                    id: None,
+                                    geometry: GeometryInput::Point(c),
+                                    paint: FeaturePaint {
+                                        icon_image: Some("chevron".into()),
+                                        icon_rotate_deg: *rotate,
+                                        icon_allow_overlap: true,
+                                        circle_radius: 0.0,
+                                        ..FeaturePaint::default()
+                                    },
+                                })
+                                .collect();
+                            gen_ms = generated.elapsed().as_secs_f64() * 1e3;
+                            arrows = features.len();
+                            view.set_source_from("arrows", &features, cx).expect("push arrows");
+                        }
+                        cx.notify();
+                        (started.elapsed().as_secs_f64() * 1e3, gen_ms, arrows)
+                    });
+                    let pushed = Instant::now();
+                    println!("{prefix}: {vertices} route vertices; push_ms {push_ms:.2} (of which arrow gen_ms {gen_ms:.2}, {arrows} arrow features)");
+                    if args.arm == "declared" {
+                        loop {
+                            let landed = map.read_with(cx, |view, _| view.source_line_symbol_anchors("routes"));
+                            if let Some((zoom, total)) = landed {
+                                println!(
+                                    "{prefix}: anchors {total} at z{zoom}, landed {:.1} ms after the push (worker + next frame)",
+                                    pushed.elapsed().as_secs_f64() * 1e3
+                                );
+                                break;
+                            }
+                            if pushed.elapsed() > Duration::from_secs(20) {
+                                println!("{prefix}: anchors never landed");
+                                break;
+                            }
+                            cx.background_executor().timer(Duration::from_millis(1)).await;
+                        }
+                    }
+                    cx.background_executor().timer(Duration::from_secs(3)).await;
+
+                    if let Some(hold) = args.hold {
+                        println!("{prefix}: HOLD pid {} for {hold} s", std::process::id());
+                        cx.background_executor().timer(Duration::from_secs_f64(hold)).await;
+                        println!("{prefix}: draw_calls_total {}", draws());
+                        cx.update(|cx| cx.quit());
+                        return;
+                    }
+
+                    // The pan: a slow ellipse about the centre, every 16 ms.
+                    let gate = kit::PanGate::open();
+                    zoom_probe::start("line symbols pan");
+                    let started = Instant::now();
+                    while started.elapsed().as_secs_f64() < args.secs {
+                        let t = started.elapsed().as_secs_f64();
+                        let (lon, lat) = (CENTER.0 + 0.04 * (t * 0.6).sin(), CENTER.1 + 0.02 * (t * 0.45).sin());
+                        map.update(cx, |view, cx| {
+                            view.set_camera(lon, lat, zoom);
+                            cx.notify();
+                        });
+                        cx.background_executor().timer(Duration::from_millis(16)).await;
+                    }
+                    zoom_probe::stop();
+                    let secs = started.elapsed().as_secs_f64();
+                    let (_, frames) = zoom_probe::snapshot();
+                    let cpu: Vec<f64> = frames.iter().map(|f| f.cpu_ms).collect();
+                    let phase = |name: &str| -> Vec<f64> {
+                        frames.iter().map(|f| f.phase_ms.iter().filter(|(n, _)| *n == name).map(|(_, ms)| ms).sum()).collect()
+                    };
+                    let symbols = phase("overlay_symbols");
+                    let rows = gate.rows(&prefix, secs, gpui_maps::render::paint_census(), gpui_maps::render::allocation_stats());
+                    let row = |name: &str| rows.iter().find(|(n, _, _)| n == &format!("{prefix}.{name}")).map_or(0.0, |r| r.1);
+                    let drawn = row("draw_calls");
+                    let occluded = row("occluded_paints");
+                    println!(
+                        "RESULT {prefix} | push_ms {push_ms:.2} | gen_ms {gen_ms:.2} | frames {} | cpu p50 {:.2} p99 {:.2} ms | overlay_symbols p50 {:.3} p99 {:.3} ms | draw_calls {drawn} | occluded_paints {occluded}{}",
+                        cpu.len(),
+                        quantile(&cpu, 0.5),
+                        quantile(&cpu, 0.99),
+                        quantile(&symbols, 0.5),
+                        quantile(&symbols, 0.99),
+                        if drawn == 0.0 || occluded > 0.0 { " (VOID: nothing painted, or the window was covered)" } else { "" },
+                    );
                     cx.update(|cx| cx.quit());
-                    return;
-                }
-                cx.background_executor().timer(Duration::from_millis(50)).await;
-            }
-            // Let the basemap's first cover settle before the push.
-            cx.background_executor().timer(Duration::from_secs(2)).await;
-
-            let lines = routes(args.km);
-            let vertices: usize = lines.iter().map(Vec::len).sum();
-            let (push_ms, gen_ms, arrows) = map.update(cx, |view, cx| {
-                let started = Instant::now();
-                let parts: Vec<[&[[f64; 2]]; 1]> = lines.iter().map(|l| [l.as_slice()]).collect();
-                let line_features: Vec<FeatureInput<'_>> = parts
-                    .iter()
-                    .map(|p| FeatureInput { id: None, geometry: GeometryInput::Line(p), paint: line_paint() })
-                    .collect();
-                if args.arm == "declared" {
-                    view.declare_source_symbols("routes", Some(&declaration(args.spacing))).expect("declares");
-                }
-                view.set_source_from("routes", &line_features, cx).expect("push routes");
-                let mut gen_ms = 0.0;
-                let mut arrows = 0;
-                if args.arm == "points" {
-                    let generated = Instant::now();
-                    let points = arrow_points(&lines);
-                    let coords: Vec<[[f64; 2]; 1]> = points.iter().map(|(p, _)| [*p]).collect();
-                    let features: Vec<FeatureInput<'_>> = points
-                        .iter()
-                        .zip(&coords)
-                        .map(|((_, rotate), c)| FeatureInput {
-                            id: None,
-                            geometry: GeometryInput::Point(c),
-                            paint: FeaturePaint {
-                                icon_image: Some("chevron".into()),
-                                icon_rotate_deg: *rotate,
-                                icon_allow_overlap: true,
-                                circle_radius: 0.0,
-                                ..FeaturePaint::default()
-                            },
-                        })
-                        .collect();
-                    gen_ms = generated.elapsed().as_secs_f64() * 1e3;
-                    arrows = features.len();
-                    view.set_source_from("arrows", &features, cx).expect("push arrows");
-                }
-                cx.notify();
-                (started.elapsed().as_secs_f64() * 1e3, gen_ms, arrows)
+                })
+                .detach();
             });
-            let pushed = Instant::now();
-            println!("{prefix}: {vertices} route vertices; push_ms {push_ms:.2} (of which arrow gen_ms {gen_ms:.2}, {arrows} arrow features)");
-            if args.arm == "declared" {
-                loop {
-                    let landed = map.read_with(cx, |view, _| view.source_line_symbol_anchors("routes"));
-                    if let Some((zoom, total)) = landed {
-                        println!(
-                            "{prefix}: anchors {total} at z{zoom}, landed {:.1} ms after the push (worker + next frame)",
-                            pushed.elapsed().as_secs_f64() * 1e3
-                        );
-                        break;
-                    }
-                    if pushed.elapsed() > Duration::from_secs(20) {
-                        println!("{prefix}: anchors never landed");
-                        break;
-                    }
-                    cx.background_executor().timer(Duration::from_millis(1)).await;
-                }
-            }
-            cx.background_executor().timer(Duration::from_secs(3)).await;
-
-            if let Some(hold) = args.hold {
-                println!("{prefix}: HOLD pid {} for {hold} s", std::process::id());
-                cx.background_executor().timer(Duration::from_secs_f64(hold)).await;
-                println!("{prefix}: draw_calls_total {}", draws());
-                cx.update(|cx| cx.quit());
-                return;
-            }
-
-            // The pan: a slow ellipse about the centre, every 16 ms.
-            let gate = kit::PanGate::open();
-            zoom_probe::start("line symbols pan");
-            let started = Instant::now();
-            while started.elapsed().as_secs_f64() < args.secs {
-                let t = started.elapsed().as_secs_f64();
-                let (lon, lat) = (CENTER.0 + 0.04 * (t * 0.6).sin(), CENTER.1 + 0.02 * (t * 0.45).sin());
-                map.update(cx, |view, cx| {
-                    view.set_camera(lon, lat, zoom);
-                    cx.notify();
-                });
-                cx.background_executor().timer(Duration::from_millis(16)).await;
-            }
-            zoom_probe::stop();
-            let secs = started.elapsed().as_secs_f64();
-            let (_, frames) = zoom_probe::snapshot();
-            let cpu: Vec<f64> = frames.iter().map(|f| f.cpu_ms).collect();
-            let phase = |name: &str| -> Vec<f64> {
-                frames.iter().map(|f| f.phase_ms.iter().filter(|(n, _)| *n == name).map(|(_, ms)| ms).sum()).collect()
-            };
-            let symbols = phase("overlay_symbols");
-            let rows = gate.rows(&prefix, secs, gpui_maps::render::paint_census(), gpui_maps::render::allocation_stats());
-            let row = |name: &str| rows.iter().find(|(n, _, _)| n == &format!("{prefix}.{name}")).map_or(0.0, |r| r.1);
-            let drawn = row("draw_calls");
-            let occluded = row("occluded_paints");
-            println!(
-                "RESULT {prefix} | push_ms {push_ms:.2} | gen_ms {gen_ms:.2} | frames {} | cpu p50 {:.2} p99 {:.2} ms | overlay_symbols p50 {:.3} p99 {:.3} ms | draw_calls {drawn} | occluded_paints {occluded}{}",
-                cpu.len(),
-                quantile(&cpu, 0.5),
-                quantile(&cpu, 0.99),
-                quantile(&symbols, 0.5),
-                quantile(&symbols, 0.99),
-                if drawn == 0.0 || occluded > 0.0 { " (VOID: nothing painted, or the window was covered)" } else { "" },
-            );
-            cx.update(|cx| cx.quit());
         })
         .detach();
     });

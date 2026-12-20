@@ -7,6 +7,7 @@
 //! dev-harness debug port. None of these live in the panel: the gallery
 //! only ever wants the one fixture (`panel::STYLE`), silently.
 
+use gpui::TaskExt as _;
 use gpui::{App, TitlebarOptions, WindowBounds, WindowOptions};
 
 use swat_maps_kit::window;
@@ -148,7 +149,7 @@ fn main() {
                     .unwrap_or_else(|_| panic!("mapbox_standard_dark's panel root is a DemoShell"))
             },
         )
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 
     std::mem::forget(runtime);

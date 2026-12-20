@@ -18,10 +18,10 @@
 //! - **The host asks for it** (`MapView::set_present_in_scene(false)`) and
 //!   leaves the map's area unpainted: anything gpui paints there, a pane's
 //!   background included, covers the map.
-//! - **gpui's canvas can be transparent.** gpui-pre-web 0.3.12 ignores
-//!   `set_background_appearance`; a build that honours it is needed. The
-//!   layer checks the canvas itself (`canvas_is_premultiplied`) rather than
-//!   trusting the request.
+//! - **gpui's canvas can be transparent.** gpui-pre-web honours
+//!   `set_background_appearance` from 0.3.16 (Zed #67631; 0.3.12 ignored
+//!   it). The layer still checks the canvas itself
+//!   (`canvas_is_premultiplied`) rather than trusting the request.
 //! - **The map's GPU is WebGPU.** A WebGL2 context belongs to one canvas, so
 //!   a map whose GPU fell back to WebGL2 keeps the image path.
 

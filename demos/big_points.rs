@@ -25,6 +25,8 @@
 //!   biggest city, twice slow and twice flicked, with CPU frame times and
 //!   the point path's hole frames.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -351,73 +353,81 @@ fn windowed(args: Args) {
 
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        let mut map_entity: Option<WeakEntity<MapView>> = None;
-        cx.open_window(
+        // `open_window` builds the window on a later turn (gpui-pre 0.3.16),
+        // so the map is read once the returned task resolves.
+        let map_entity: Rc<RefCell<Option<WeakEntity<MapView>>>> = Rc::default();
+        let slot = map_entity.clone();
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some("Big points".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let built = panel::build_with(&env, opts, window, cx).expect("big_points panel");
-                map_entity = built.map.clone();
+                *slot.borrow_mut() = built.map.clone();
                 built
                     .view
                     .downcast::<shell::FocusedMap>()
                     .unwrap_or_else(|_| panic!("big_points's panel root is a FocusedMap"))
             },
-        )
-        .expect("failed to open window");
-        cx.activate(true);
-        let map = map_entity.expect("the window was built").upgrade().expect("the window is still open");
-        if let Some(at) = sweep {
-            zoom_sweep_task(map.clone(), at, cx);
-        }
+        );
         cx.spawn(async move |cx| {
-            let started = Instant::now();
-            let mut reported_index = false;
-            let mut last_paints = gpui_maps::render::paint_census().paints_submitted;
-            loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                let t = started.elapsed();
-                let stats = map.read_with(cx, |view, _| view.point_source_stats(SOURCE));
-                if let Some(s) = stats.filter(|s| s.index_bytes > 0 && !reported_index) {
-                    reported_index = true;
-                    println!(
-                        "[{:>5.1}s] index landed: {} points, build {:.0} ms off-thread, data {:.1} MB, index {:.1} MB",
-                        t.as_secs_f64(),
-                        s.points,
-                        s.index_build_ms,
-                        mb(s.data_bytes),
-                        mb(s.index_bytes)
-                    );
+            open.await.expect("failed to open window");
+            cx.update(|cx| {
+                cx.activate(true);
+                let map = map_entity.take().expect("the window was built").upgrade().expect("the window is still open");
+                if let Some(at) = sweep {
+                    zoom_sweep_task(map.clone(), at, cx);
                 }
-                if t.as_secs() / 5 != (t - Duration::from_millis(250)).as_secs() / 5 {
-                    let census = gpui_maps::render::paint_census();
-                    let fps = (census.paints_submitted - last_paints) as f64 / 5.0;
-                    last_paints = census.paints_submitted;
-                    let a = allocation_stats();
-                    if let Some(s) = stats {
-                        println!(
-                            "[{:>5.1}s] {fps:.1} fps | view {} features ({} clusters), {} views, last build {:.1} ms, max {:.1} ms | hole frames {} | rss {:.0} MB, gpu {:.0} MB",
-                            t.as_secs_f64(),
-                            s.view_features,
-                            s.view_clusters,
-                            s.views,
-                            s.last_view_build_ms,
-                            s.max_view_build_ms,
-                            s.hole_frames,
-                            a.rss_bytes as f64 / 1e6,
-                            a.gpu_buffer_bytes_live as f64 / 1e6
-                        );
+                cx.spawn(async move |cx| {
+                    let started = Instant::now();
+                    let mut reported_index = false;
+                    let mut last_paints = gpui_maps::render::paint_census().paints_submitted;
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(250)).await;
+                        let t = started.elapsed();
+                        let stats = map.read_with(cx, |view, _| view.point_source_stats(SOURCE));
+                        if let Some(s) = stats.filter(|s| s.index_bytes > 0 && !reported_index) {
+                            reported_index = true;
+                            println!(
+                                "[{:>5.1}s] index landed: {} points, build {:.0} ms off-thread, data {:.1} MB, index {:.1} MB",
+                                t.as_secs_f64(),
+                                s.points,
+                                s.index_build_ms,
+                                mb(s.data_bytes),
+                                mb(s.index_bytes)
+                            );
+                        }
+                        if t.as_secs() / 5 != (t - Duration::from_millis(250)).as_secs() / 5 {
+                            let census = gpui_maps::render::paint_census();
+                            let fps = (census.paints_submitted - last_paints) as f64 / 5.0;
+                            last_paints = census.paints_submitted;
+                            let a = allocation_stats();
+                            if let Some(s) = stats {
+                                println!(
+                                    "[{:>5.1}s] {fps:.1} fps | view {} features ({} clusters), {} views, last build {:.1} ms, max {:.1} ms | hole frames {} | rss {:.0} MB, gpu {:.0} MB",
+                                    t.as_secs_f64(),
+                                    s.view_features,
+                                    s.view_clusters,
+                                    s.views,
+                                    s.last_view_build_ms,
+                                    s.max_view_build_ms,
+                                    s.hole_frames,
+                                    a.rss_bytes as f64 / 1e6,
+                                    a.gpu_buffer_bytes_live as f64 / 1e6
+                                );
+                            }
+                        }
+                        if quit_after.is_some_and(|q| t.as_secs_f64() >= q) {
+                            println!("quit after {:.0}s; peak rss {:.0} MB", t.as_secs_f64(), peak_rss_bytes() as f64 / 1e6);
+                            cx.update(|cx| cx.quit());
+                            return;
+                        }
                     }
-                }
-                if quit_after.is_some_and(|q| t.as_secs_f64() >= q) {
-                    println!("quit after {:.0}s; peak rss {:.0} MB", t.as_secs_f64(), peak_rss_bytes() as f64 / 1e6);
-                    cx.update(|cx| cx.quit());
-                    return;
-                }
-            }
+                })
+                .detach();
+            });
         })
         .detach();
     });

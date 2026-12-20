@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use gpui::TaskExt as _;
 use gpui::{px, size, App, AppContext, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_maps::map_view::MapView;
 use gpui_maps::tile_source::http::HttpTileSource;
@@ -485,7 +486,7 @@ fn main() -> anyhow::Result<()> {
                 cx.new(|_cx| Demo { map: view, clicks: 0 })
             },
         )
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 
     std::mem::forget(runtime);

@@ -320,27 +320,31 @@ mod native {
         let mut options = Some(options);
         gpui_platform::application().run(move |cx: &mut App| {
             let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
-            let handle = cx.open_window(
+            let options = options.take().expect("one window");
+            let open = cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: Some(TitlebarOptions { title: Some("Satellites".into()), ..Default::default() }),
                     ..Default::default()
                 },
-                |window, cx| {
-                    let options = options.take().expect("one window");
-                    cx.new(|cx| SatellitesPanel::with_options(window, cx, options))
-                },
-            )
-            .expect("failed to open window");
-            // Frontmost, or the window server never asks it to paint.
-            cx.activate(true);
-            #[cfg(feature = "probe")]
-            if let Some((secs, hide_all)) = measure {
-                let map = handle.update(cx, |panel, _, _| panel.map().clone()).expect("the panel");
-                measure_frames(map, secs, hide_all, cx);
-            }
-            #[cfg(not(feature = "probe"))]
-            let _ = (measure, handle);
+                move |window, cx| cx.new(|cx| SatellitesPanel::with_options(window, cx, options)),
+            );
+            // `open_window` builds the window on a later turn (gpui-pre 0.3.16).
+            cx.spawn(async move |cx| {
+                let handle = open.await.expect("failed to open window");
+                cx.update(|cx| {
+                    // Frontmost, or the window server never asks it to paint.
+                    cx.activate(true);
+                    #[cfg(feature = "probe")]
+                    if let Some((secs, hide_all)) = measure {
+                        let map = handle.update(cx, |panel, _, _| panel.map().clone()).expect("the panel");
+                        measure_frames(map, secs, hide_all, cx);
+                    }
+                    #[cfg(not(feature = "probe"))]
+                    let _ = (measure, handle);
+                });
+            })
+            .detach();
         });
     }
 

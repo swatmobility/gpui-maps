@@ -15,6 +15,18 @@ So:
 - **Minor (`0.x.0`)** -- a removed or changed public signature, a
   behaviour change a caller could be relying on, a raised MSRV or
   dependency floor. **Rare, and the tag message says what breaks.**
+- **Exception: a bump of the exact gpui pin is a patch** when our own API
+  stays the same, even though it raises a dependency floor and may raise
+  the MSRV (0.9.2: gpui-pre `=0.3.12` -> `=0.3.16`, Rust 1.100). An app
+  that pins gpui-pre exactly, as the getting-started guide says, stays on
+  the previous release: the two pins conflict and Cargo's resolver picks
+  the older gpui-maps. An app with a caret `gpui-pre = "0.3"` moves to the
+  new gpui on its next `cargo update` and must take gpui's own changes. On
+  an older toolchain, only the MSRV-aware resolver (`resolver = "3"`, or
+  `incompatible-rust-versions = "fallback"`) prefers the previous release;
+  with resolver 2 an app that resolves to the new release fails to build
+  until Rust is updated. The changelog says
+  what an app changes to take the release.
 - **Major (`1.0.0`)** -- see below. Not soon.
 
 ## What went wrong before 2026-08-30

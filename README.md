@@ -92,8 +92,8 @@ adding data and going offline.
 ```toml
 [dependencies]
 gpui-maps = "0.9"
-gpui = { package = "gpui-pre", version = "=0.3.12" }
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit"] }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 ```
 
@@ -108,11 +108,11 @@ whole `Cargo.toml` and a first window.
   (`scripts/check-linux.sh`, Vulkan through wgpu). Off macOS the map draws
   offscreen and hands gpui the pixels, which costs a copy per frame.
   Windows takes the same path but is not tested yet.
-- **Stable Rust**, 2021 edition. There is no `rust-toolchain.toml`; the
-  current release is built with rustc 1.98.1.
+- **Stable Rust 1.100 or newer**, 2021 edition (gpui-pre 0.3.16 uses
+  `str::trim_prefix`). There is no `rust-toolchain.toml`.
 - GPUI comes from crates.io as `gpui-pre` (renamed to `gpui` in
-  `Cargo.toml`), pinned to `=0.3.12`: the gpui that gpui-kit 0.10.0 links,
-  so an app built on gpui-kit 0.10 has one gpui next to the map.
+  `Cargo.toml`), pinned to `=0.3.16`: the gpui that gpui-kit 0.13.0 links,
+  so an app built on gpui-kit 0.13 has one gpui next to the map.
 - For the iOS shell: Xcode and the `aarch64-apple-ios` / `-ios-sim`
   targets. For the browser build: the `wasm32-unknown-unknown` target and
   the `wasm-bindgen` CLI at the version `web/Cargo.toml` pins.

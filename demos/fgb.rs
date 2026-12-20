@@ -221,19 +221,24 @@ fn windowed(open: Option<String>) {
     let input = open.map(|location| panel::input_for(&location)).or_else(panel::input_from_env);
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        cx.open_window(
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some("FlatGeobuf".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |window, cx| {
+            move |window, cx| {
                 let built = panel::build_with(&env, input, window, cx).expect("fgb panel");
                 built.view.downcast::<panel::FgbRoot>().unwrap_or_else(|_| panic!("the panel root is a FgbRoot"))
             },
-        )
-        .expect("failed to open window");
-        cx.activate(true);
+        );
+        // `open_window` builds the window on a later turn (gpui-pre 0.3.16);
+        // a demo the perf gate runs must still fail loudly when it cannot open.
+        cx.spawn(async move |cx| {
+            open.await.expect("failed to open window");
+            cx.update(|cx| cx.activate(true));
+        })
+        .detach();
     });
     drop(runtime);
 }

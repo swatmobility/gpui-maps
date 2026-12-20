@@ -106,6 +106,8 @@
 //! (and, headless, the gate's fixed-camera cover bakes and a table-only
 //! update run). `scripts/perf-gate.sh` grades them; see `docs/perf-gate.md`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -1132,16 +1134,18 @@ fn windowed(args: Args) {
 
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        let mut map_entity = None;
-        let mut root_entity = None;
-        let mut live_data: Option<Arc<LiveData>> = None;
-        cx.open_window(
+        // `open_window` builds the window on a later turn (gpui-pre 0.3.16):
+        // what the build makes is handed out through `built`.
+        let built: Rc<RefCell<Option<(Entity<MapView>, Entity<DemoRoot>, Option<Arc<LiveData>>)>>> = Rc::default();
+        let slot = built.clone();
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some("US Block Groups".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |_window, cx| {
+            move |_window, cx| {
+                let mut live_data: Option<Arc<LiveData>> = None;
                 let map = cx.new(|_| {
                     let (lon, lat, zoom) = camera.unwrap_or(START);
                     let mut view = MapView::new(lon, lat, zoom, 1280.0, 800.0, style, source, handle);
@@ -1182,7 +1186,7 @@ fn windowed(args: Args) {
                     }
                 }
                 drop(payload);
-                map_entity = Some(map.clone());
+                let map_out = map.clone();
                 // The other demos' keys -- t terminator, g globe, s
                 // satellite -- from their shared shell, which owns the map
                 // and is drawn in its place (see `kit/src/shell.rs`).
@@ -1217,159 +1221,163 @@ fn windowed(args: Args) {
                     }
                     root
                 });
-                root_entity = Some(root.clone());
+                *slot.borrow_mut() = Some((map_out, root.clone(), live_data));
                 root
             },
-        )
-        .expect("failed to open window");
-        let root_entity = root_entity.expect("the window was built");
-        // Frontmost, or the window server never asks it to paint.
-        cx.activate(true);
-        let map_entity = map_entity.expect("the window was built");
-
-        if pan {
-            // `START + 12 sin(0.2 t)` in longitude every 16 ms, as before.
-            kit::pan_task(map_entity.downgrade(), START, cx);
-        }
-
-        if let Some(at) = zoom_sweep {
-            zoom_sweep_task(map_entity.clone(), at, cx);
-        }
-        if slider_sweep {
-            slider_sweep_task(root_entity.clone(), cx);
-        }
-        if hover_sweep {
-            hover_sweep_task(root_entity.clone(), cx);
-        }
-        if panel_sweep {
-            panel_sweep_task(root_entity.clone(), cx);
-        }
-        if let Some((path, at)) = snapshot {
-            cx.spawn(async move |cx| {
-                cx.background_executor().timer(Duration::from_secs_f64(at)).await;
-                cx.update(|_| match snapshot_window(&path) {
-                    Ok((w, h)) => println!("snapshot: {} ({w} x {h} px)", path.display()),
-                    Err(err) => eprintln!("snapshot failed: {err}"),
-                });
-            })
-            .detach();
-        }
-        if let (Some((mode, secs, camera)), Some(data)) = (live, live_data.take()) {
-            live_task(map_entity.clone(), data, mode, secs, camera, cx);
-        }
-        let _ = &root_entity;
-
-        // Every 5 s: the engine's own frame and memory counters.
+        );
         cx.spawn(async move |cx| {
-            let _map = map_entity;
-            let started = Instant::now();
-            let mut last = allocation_stats();
-            let mut landed_at: Option<Duration> = None;
-            let mut uploaded_at: Option<Duration> = None;
-            #[cfg(feature = "probe")]
-            let mut probed = false;
-            let gpu_before = last.gpu_buffer_bytes_live;
-            let mut last_paints = gpui_maps::render::paint_census().paints_submitted;
-            let mut first_tile_frame_printed = false;
-            let mut last_tiles = gpui_maps::render::alloc::overlay_tile_census();
-            let mut pan_window: Option<kit::PanGate> = None;
-            loop {
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                let s = allocation_stats();
-                let t = started.elapsed();
-                let tiles = gpui_maps::render::alloc::overlay_tile_census();
-                if !first_tile_frame_printed && tiles.first_frame_nanos_last > 0 {
-                    first_tile_frame_printed = true;
-                    // A tiled source makes no +100 MB upload: its first
-                    // overlay frame is what starts the steady-state probe.
-                    uploaded_at = uploaded_at.or(Some(t));
-                    println!(
-                        "[{:>5.1}s] first overlay frame: {:.0} ms after push (tiles drawn: {}; index build {:.0} ms, {:.1} MB; {} tile bakes, {:.0} ms summed)",
-                        t.as_secs_f64(),
-                        tiles.first_frame_nanos_last as f64 / 1e6,
-                        tiles.tile_draws_last_frame,
-                        tiles.index_build_nanos_last as f64 / 1e6,
-                        tiles.index_bytes_last as f64 / 1e6,
-                        tiles.tile_bakes_total,
-                        tiles.tile_bake_nanos_total as f64 / 1e6,
-                    );
+            open.await.expect("failed to open window");
+            cx.update(|cx| {
+                let (map_entity, root_entity, mut live_data) = built.take().expect("the window was built");
+                // Frontmost, or the window server never asks it to paint.
+                cx.activate(true);
+
+                if pan {
+                    // `START + 12 sin(0.2 t)` in longitude every 16 ms, as before.
+                    kit::pan_task(map_entity.downgrade(), START, cx);
                 }
-                if landed_at.is_none() && s.overlay_mesh_installs_total >= expected.get() {
-                    landed_at = Some(t);
-                    println!("[{:>5.1}s] overlay tessellated and installed ({} vertices)", t.as_secs_f64(), s.overlay_bake_vertices_total);
+
+                if let Some(at) = zoom_sweep {
+                    zoom_sweep_task(map_entity.clone(), at, cx);
                 }
-                if landed_at.is_some() && uploaded_at.is_none() && s.gpu_buffer_bytes_live > gpu_before + 100_000_000 {
-                    uploaded_at = Some(t);
-                    // Exact, unlike `--measure`'s heap-delta estimate: the
-                    // GPU holds exactly the vertex and index buffers.
-                    let uploaded = s.gpu_buffer_bytes_live - gpu_before;
-                    let vertex_bytes =
-                        s.overlay_bake_vertices_total * std::mem::size_of::<gpui_maps::render::Vertex>() as u64;
-                    println!(
-                        "[{:>5.1}s] uploaded: gpu +{} -> ~{} indices ({})",
-                        t.as_secs_f64(),
-                        gb(uploaded),
-                        uploaded.saturating_sub(vertex_bytes) / 4,
-                        gb(uploaded.saturating_sub(vertex_bytes))
-                    );
+                if slider_sweep {
+                    slider_sweep_task(root_entity.clone(), cx);
                 }
-                // Once, 4 s after the upload, so the census reads the
-                // steady state rather than the upload's staging copy.
-                #[cfg(feature = "probe")]
-                if let Some(at) = uploaded_at {
-                    // Once: a late tick used to skip a 250 ms window.
-                    if !probed && t >= at + Duration::from_secs(4) {
-                        probed = true;
-                        mem_line("probe (steady, windowed)");
-                        cx.update(|cx| probe_report(_map.read(cx)));
-                    }
+                if hover_sweep {
+                    hover_sweep_task(root_entity.clone(), cx);
                 }
-                if t.as_secs() / 5 != (t - Duration::from_millis(250)).as_secs() / 5 {
-                    let census = gpui_maps::render::paint_census();
-                    let fps = (census.paints_submitted - last_paints) as f64 / 5.0;
-                    last_paints = census.paints_submitted;
-                    println!(
-                        "[{:>5.1}s] {fps:.1} fps (paints {} occluded {}){} | draws last {} | overlay tiles drawn {} baked +{} (+{} vertices) held {} | gpu live {} | rss {} peak {} | heap {}",
-                        t.as_secs_f64(),
-                        census.paints_submitted,
-                        census.paints_skipped_occluded,
-                        frame_times(&s, &last),
-                        s.draw_calls_last_frame,
-                        tiles.tile_draws_last_frame,
-                        tiles.tile_bakes_total - last_tiles.tile_bakes_total,
-                        tiles.tile_bake_vertices_total - last_tiles.tile_bake_vertices_total,
-                        gb(tiles.tile_gpu_bytes),
-                        gb(s.gpu_buffer_bytes_live),
-                        gb(s.rss_bytes),
-                        gb(peak_rss_bytes()),
-                        gb(s.heap_in_use_bytes),
-                    );
-                    last = s;
-                    last_tiles = tiles;
+                if panel_sweep {
+                    panel_sweep_task(root_entity.clone(), cx);
                 }
-                // The gate's pan window: from 5 s after the first overlay
-                // frame (load and first bakes excluded) to the quit.
-                if pan && pan_window.is_none() && uploaded_at.is_some_and(|at| t >= at + Duration::from_secs(5)) {
-                    pan_window = Some(kit::PanGate::open());
+                if let Some((path, at)) = snapshot {
+                    cx.spawn(async move |cx| {
+                        cx.background_executor().timer(Duration::from_secs_f64(at)).await;
+                        cx.update(|_| match snapshot_window(&path) {
+                            Ok((w, h)) => println!("snapshot: {} ({w} x {h} px)", path.display()),
+                            Err(err) => eprintln!("snapshot failed: {err}"),
+                        });
+                    })
+                    .detach();
+                }
+                if let (Some((mode, secs, camera)), Some(data)) = (live, live_data.take()) {
+                    live_task(map_entity.clone(), data, mode, secs, camera, cx);
+                }
+                let _ = &root_entity;
+
+                // Every 5 s: the engine's own frame and memory counters.
+                cx.spawn(async move |cx| {
+                    let _map = map_entity;
+                    let started = Instant::now();
+                    let mut last = allocation_stats();
+                    let mut landed_at: Option<Duration> = None;
+                    let mut uploaded_at: Option<Duration> = None;
                     #[cfg(feature = "probe")]
-                    gpui_maps::render::zoom_probe::start("pan steady");
-                }
-                if let Some(limit) = quit_after {
-                    if t.as_secs_f64() >= limit {
-                        if let Some(pan_gate) = pan_window.take() {
-                            pan_gate.report("pan");
-                            #[cfg(feature = "probe")]
-                            {
-                                gpui_maps::render::zoom_probe::stop();
-                                gate_frames("pan");
+                    let mut probed = false;
+                    let gpu_before = last.gpu_buffer_bytes_live;
+                    let mut last_paints = gpui_maps::render::paint_census().paints_submitted;
+                    let mut first_tile_frame_printed = false;
+                    let mut last_tiles = gpui_maps::render::alloc::overlay_tile_census();
+                    let mut pan_window: Option<kit::PanGate> = None;
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(250)).await;
+                        let s = allocation_stats();
+                        let t = started.elapsed();
+                        let tiles = gpui_maps::render::alloc::overlay_tile_census();
+                        if !first_tile_frame_printed && tiles.first_frame_nanos_last > 0 {
+                            first_tile_frame_printed = true;
+                            // A tiled source makes no +100 MB upload: its first
+                            // overlay frame is what starts the steady-state probe.
+                            uploaded_at = uploaded_at.or(Some(t));
+                            println!(
+                                "[{:>5.1}s] first overlay frame: {:.0} ms after push (tiles drawn: {}; index build {:.0} ms, {:.1} MB; {} tile bakes, {:.0} ms summed)",
+                                t.as_secs_f64(),
+                                tiles.first_frame_nanos_last as f64 / 1e6,
+                                tiles.tile_draws_last_frame,
+                                tiles.index_build_nanos_last as f64 / 1e6,
+                                tiles.index_bytes_last as f64 / 1e6,
+                                tiles.tile_bakes_total,
+                                tiles.tile_bake_nanos_total as f64 / 1e6,
+                            );
+                        }
+                        if landed_at.is_none() && s.overlay_mesh_installs_total >= expected.get() {
+                            landed_at = Some(t);
+                            println!("[{:>5.1}s] overlay tessellated and installed ({} vertices)", t.as_secs_f64(), s.overlay_bake_vertices_total);
+                        }
+                        if landed_at.is_some() && uploaded_at.is_none() && s.gpu_buffer_bytes_live > gpu_before + 100_000_000 {
+                            uploaded_at = Some(t);
+                            // Exact, unlike `--measure`'s heap-delta estimate: the
+                            // GPU holds exactly the vertex and index buffers.
+                            let uploaded = s.gpu_buffer_bytes_live - gpu_before;
+                            let vertex_bytes =
+                                s.overlay_bake_vertices_total * std::mem::size_of::<gpui_maps::render::Vertex>() as u64;
+                            println!(
+                                "[{:>5.1}s] uploaded: gpu +{} -> ~{} indices ({})",
+                                t.as_secs_f64(),
+                                gb(uploaded),
+                                uploaded.saturating_sub(vertex_bytes) / 4,
+                                gb(uploaded.saturating_sub(vertex_bytes))
+                            );
+                        }
+                        // Once, 4 s after the upload, so the census reads the
+                        // steady state rather than the upload's staging copy.
+                        #[cfg(feature = "probe")]
+                        if let Some(at) = uploaded_at {
+                            // Once: a late tick used to skip a 250 ms window.
+                            if !probed && t >= at + Duration::from_secs(4) {
+                                probed = true;
+                                mem_line("probe (steady, windowed)");
+                                cx.update(|cx| probe_report(_map.read(cx)));
                             }
                         }
-                        println!("quit after {limit}s; peak rss {}", gb(peak_rss_bytes()));
-                        cx.update(|cx| cx.quit());
-                        return;
+                        if t.as_secs() / 5 != (t - Duration::from_millis(250)).as_secs() / 5 {
+                            let census = gpui_maps::render::paint_census();
+                            let fps = (census.paints_submitted - last_paints) as f64 / 5.0;
+                            last_paints = census.paints_submitted;
+                            println!(
+                                "[{:>5.1}s] {fps:.1} fps (paints {} occluded {}){} | draws last {} | overlay tiles drawn {} baked +{} (+{} vertices) held {} | gpu live {} | rss {} peak {} | heap {}",
+                                t.as_secs_f64(),
+                                census.paints_submitted,
+                                census.paints_skipped_occluded,
+                                frame_times(&s, &last),
+                                s.draw_calls_last_frame,
+                                tiles.tile_draws_last_frame,
+                                tiles.tile_bakes_total - last_tiles.tile_bakes_total,
+                                tiles.tile_bake_vertices_total - last_tiles.tile_bake_vertices_total,
+                                gb(tiles.tile_gpu_bytes),
+                                gb(s.gpu_buffer_bytes_live),
+                                gb(s.rss_bytes),
+                                gb(peak_rss_bytes()),
+                                gb(s.heap_in_use_bytes),
+                            );
+                            last = s;
+                            last_tiles = tiles;
+                        }
+                        // The gate's pan window: from 5 s after the first overlay
+                        // frame (load and first bakes excluded) to the quit.
+                        if pan && pan_window.is_none() && uploaded_at.is_some_and(|at| t >= at + Duration::from_secs(5)) {
+                            pan_window = Some(kit::PanGate::open());
+                            #[cfg(feature = "probe")]
+                            gpui_maps::render::zoom_probe::start("pan steady");
+                        }
+                        if let Some(limit) = quit_after {
+                            if t.as_secs_f64() >= limit {
+                                if let Some(pan_gate) = pan_window.take() {
+                                    pan_gate.report("pan");
+                                    #[cfg(feature = "probe")]
+                                    {
+                                        gpui_maps::render::zoom_probe::stop();
+                                        gate_frames("pan");
+                                    }
+                                }
+                                println!("quit after {limit}s; peak rss {}", gb(peak_rss_bytes()));
+                                cx.update(|cx| cx.quit());
+                                return;
+                            }
+                        }
                     }
-                }
-            }
+                })
+                .detach();
+            });
         })
         .detach();
     });

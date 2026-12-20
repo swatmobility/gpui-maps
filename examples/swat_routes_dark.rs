@@ -6,6 +6,7 @@
 //! `panel::print_skip_census`). None of these live in the panel: the
 //! gallery never wants them.
 
+use gpui::TaskExt as _;
 use gpui::{App, TitlebarOptions, WindowBounds, WindowOptions};
 
 use swat_maps_kit::window;
@@ -83,7 +84,7 @@ fn main() {
                     .unwrap_or_else(|_| panic!("swat_routes_dark's panel root is a FocusedMap"))
             },
         )
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 
     std::mem::forget(runtime);

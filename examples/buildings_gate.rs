@@ -207,16 +207,15 @@ fn pan(opaque: bool, quit_after: f64) {
 
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        let mut map = None;
-        cx.open_window(
+        let style = init.take().expect("one window");
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some("Buildings gate".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |_window, cx| {
-                let style = init.take().expect("one window");
-                let view = cx.new(|_| {
+            move |_window, cx| {
+                cx.new(|_| {
                     let mut view =
                         MapView::new(PAN_AT.0, PAN_AT.1, PAN_ZOOM, 1280.0, 800.0, style, uncached_openfreemap(), handle);
                     view.jump_to(gpui_maps::camera_control::CameraTarget {
@@ -225,73 +224,77 @@ fn pan(opaque: bool, quit_after: f64) {
                         ..Default::default()
                     });
                     view
-                });
-                map = Some(view.clone());
-                view
+                })
             },
-        )
-        .expect("failed to open window");
-        // Frontmost, or the window server never asks it to paint.
-        cx.activate(true);
-        let map = map.expect("the window was built");
-        let opened = Instant::now();
-
-        // The pan: about two z16 tiles each way, slow enough that the frame
-        // cost, not tile loading, dominates once the neighbourhood is baked.
-        let panned = map.downgrade();
+        );
+        // `open_window` builds the window on a later turn (gpui-pre 0.3.16).
         cx.spawn(async move |cx| {
-            let started = Instant::now();
-            loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
-                let t = started.elapsed().as_secs_f64();
-                let lon = PAN_AT.0 + 0.010 * (t * 0.25).sin();
-                let lat = PAN_AT.1 + 0.006 * (t * 0.17).sin();
-                if panned
-                    .update(cx, |view, cx| {
-                        view.set_camera(lon, lat, PAN_ZOOM);
-                        cx.notify();
-                    })
-                    .is_err()
-                {
-                    return;
-                }
-            }
-        })
-        .detach();
+            let window = open.await.expect("failed to open window");
+            cx.update(|cx| {
+                // Frontmost, or the window server never asks it to paint.
+                cx.activate(true);
+                let map = window.entity(cx).expect("the window was built");
+                let opened = Instant::now();
 
-        cx.spawn(async move |cx| {
-            let _keep = map;
-            let mut first_buildings: Option<Instant> = None;
-            let mut window: Option<(kit::PanGate, Instant)> = None;
-            let (mut triangles_max, mut rss_max) = (0u64, 0u64);
-            loop {
-                cx.background_executor().timer(Duration::from_millis(16)).await;
-                let triangles = extrusion_triangles_last_frame();
-                if first_buildings.is_none() && triangles > 0 {
-                    first_buildings = Some(Instant::now());
-                    println!("first buildings: {:.0} ms after the window opened", opened.elapsed().as_secs_f64() * 1e3);
-                }
-                if window.is_none() && first_buildings.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
-                    window = Some((kit::PanGate::open(), Instant::now()));
-                    zoom_probe::start("buildings pan");
-                }
-                if window.is_some() {
-                    triangles_max = triangles_max.max(triangles);
-                    rss_max = rss_max.max(gpui_maps::render::rss_bytes());
-                }
-                if opened.elapsed().as_secs_f64() >= quit_after {
-                    match window.take() {
-                        Some((gate_window, window_opened)) => {
-                            zoom_probe::stop();
-                            report_pan(prefix, &gate_window, window_opened.elapsed().as_secs_f64(), triangles_max, rss_max);
+                // The pan: about two z16 tiles each way, slow enough that the frame
+                // cost, not tile loading, dominates once the neighbourhood is baked.
+                let panned = map.downgrade();
+                cx.spawn(async move |cx| {
+                    let started = Instant::now();
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(16)).await;
+                        let t = started.elapsed().as_secs_f64();
+                        let lon = PAN_AT.0 + 0.010 * (t * 0.25).sin();
+                        let lat = PAN_AT.1 + 0.006 * (t * 0.17).sin();
+                        if panned
+                            .update(cx, |view, cx| {
+                                view.set_camera(lon, lat, PAN_ZOOM);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            return;
                         }
-                        None => println!("{prefix}: no extrusion drawn 3 s before the quit; nothing measured (no gate lines)"),
                     }
-                    println!("quit after {:.0} s; peak rss {:.0} MB", opened.elapsed().as_secs_f64(), kit::peak_rss_bytes() as f64 / 1e6);
-                    cx.update(|cx| cx.quit());
-                    return;
-                }
-            }
+                })
+                .detach();
+
+                cx.spawn(async move |cx| {
+                    let _keep = map;
+                    let mut first_buildings: Option<Instant> = None;
+                    let mut window: Option<(kit::PanGate, Instant)> = None;
+                    let (mut triangles_max, mut rss_max) = (0u64, 0u64);
+                    loop {
+                        cx.background_executor().timer(Duration::from_millis(16)).await;
+                        let triangles = extrusion_triangles_last_frame();
+                        if first_buildings.is_none() && triangles > 0 {
+                            first_buildings = Some(Instant::now());
+                            println!("first buildings: {:.0} ms after the window opened", opened.elapsed().as_secs_f64() * 1e3);
+                        }
+                        if window.is_none() && first_buildings.is_some_and(|t| t.elapsed() >= Duration::from_secs(3)) {
+                            window = Some((kit::PanGate::open(), Instant::now()));
+                            zoom_probe::start("buildings pan");
+                        }
+                        if window.is_some() {
+                            triangles_max = triangles_max.max(triangles);
+                            rss_max = rss_max.max(gpui_maps::render::rss_bytes());
+                        }
+                        if opened.elapsed().as_secs_f64() >= quit_after {
+                            match window.take() {
+                                Some((gate_window, window_opened)) => {
+                                    zoom_probe::stop();
+                                    report_pan(prefix, &gate_window, window_opened.elapsed().as_secs_f64(), triangles_max, rss_max);
+                                }
+                                None => println!("{prefix}: no extrusion drawn 3 s before the quit; nothing measured (no gate lines)"),
+                            }
+                            println!("quit after {:.0} s; peak rss {:.0} MB", opened.elapsed().as_secs_f64(), kit::peak_rss_bytes() as f64 / 1e6);
+                            cx.update(|cx| cx.quit());
+                            return;
+                        }
+                    }
+                })
+                .detach();
+            });
         })
         .detach();
     });

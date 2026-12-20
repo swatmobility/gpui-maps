@@ -13,7 +13,8 @@
 //! under a hairline, the fading trails over them.
 //!
 //! - `trips.build_ms`: `TripSet::from_trips` (CPU, once per data set).
-//! - `trips.push_ms`: the first frame, which uploads the vertices.
+//! - `trips.push_ms`: the first frame, which uploads the vertices (timed
+//!   after 300 ms of untimed clears that wake the GPU: see `measure`).
 //! - `trips.globe.frame_ms`: a steady frame, submit to idle.
 //! - `trips.tick_cpu_us`: `TripPipeline::prepare` for a frame where only
 //!   the clock moved -- the per-tick CPU cost; and `trips.tick_upload_bytes`
@@ -31,6 +32,8 @@ const SCALE: f32 = 2.0;
 const FRAMES: usize = 30;
 const HOUR_MS: f64 = 3_600_000.0;
 const T0: f64 = 1_756_994_400_000.0;
+/// Untimed GPU work before `trips.push_ms`: see `measure`.
+const WARM_MS: u128 = 300;
 
 fn gate(name: &str, value: f64, unit: &str) {
     println!("gate: trips.{name} {value} {unit}");
@@ -196,8 +199,45 @@ fn measure() {
         ctx.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         (t.elapsed().as_secs_f64() * 1e3, prepare_us, uploaded)
     };
+    // Wake the GPU before the timed frame. Without this the frame measures
+    // the GPU's clock state, not the upload: a process launched after the
+    // machine idled took 31-36 ms, and even one launched straight after
+    // another took ~22 ms, against ~15.5 ms once the GPU had run for a
+    // moment -- on the October baseline commit and on master alike
+    // (2026-12-06, M4 Pro, 5 runs each). Un-warmed, that wake-up graded as a
+    // 30% regression in unchanged code.
+    //
+    // The warm-up only clears the frame's target, for at least 300 ms: it
+    // allocates and uploads nothing, so the timed frame still pays the
+    // set's padded copy, both buffer allocations and the upload, as a
+    // user's first trips frame does. (A warm-up that also wrote a buffer of
+    // the set's size measured no faster, and a CPU-only one that
+    // touched 26 MB twice recovered nothing: the gap is the GPU clock.) The
+    // pipelines and their shaders are built before the timer starts, here
+    // as in an app, so they were never in this row.
+    let warm_started = Instant::now();
+    while warm_started.elapsed().as_millis() < WARM_MS {
+        let mut encoder = ctx.device.create_command_encoder(&Default::default());
+        encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("trips-warm-up-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        ctx.queue.submit(Some(encoder.finish()));
+        ctx.device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    }
     // The first frame uploads.
     let (push_ms, _, uploaded) = frame_at(&mut pipeline, T0 + 20.0 * 60_000.0, 1);
+    // `push_ms` means nothing if the timed frame did not upload the set.
+    assert!(uploaded > 0 && uploaded as usize >= set.upload_bytes(), "the timed first frame uploaded {uploaded} B, less than the set's {} B", set.upload_bytes());
     gate("push_ms", round(push_ms, 2), "ms");
     println!("trips push: {} B uploaded on the first frame (two layers, one set: uploaded once)", uploaded);
     // Steady frames: the clock moves a playback step (0.25x: 90 s of data a

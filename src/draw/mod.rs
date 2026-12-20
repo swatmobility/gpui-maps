@@ -1472,6 +1472,13 @@ impl DrawState {
     /// vertex drags alone, a midpoint inserts a vertex and drags it, the
     /// feature's body moves the feature.
     pub fn drag_start(&mut self, target: &DrawTarget, at: LonLat) -> Vec<DrawEvent> {
+        self.drag_start_shift(target, at, false)
+    }
+
+    /// [`Self::drag_start`] with Shift held: in direct select, a Shift+drag
+    /// on a vertex of the feature that is not selected adds it to the
+    /// selected vertices and drags them all (GL Draw's direct_select).
+    pub fn drag_start_shift(&mut self, target: &DrawTarget, at: LonLat, shift: bool) -> Vec<DrawEvent> {
         if !matches!(self.mode, DrawMode::SimpleSelect | DrawMode::DirectSelect) {
             return Vec::new();
         }
@@ -1496,7 +1503,13 @@ impl DrawState {
                 self.drag = Some(DragOp::Features { ids, last: at });
             }
             DrawTarget::Vertex { feature, path } if self.feature(feature).is_some_and(|f| f.geometry.position(*path).is_some()) => {
-                let paths = if self.direct_feature().is_some_and(|f| &f.id == feature) && self.points.contains(path) {
+                let on_direct = self.direct_feature().is_some_and(|f| &f.id == feature);
+                let paths = if on_direct && self.points.contains(path) {
+                    self.points.clone()
+                } else if on_direct && shift {
+                    let mut points = self.points.clone();
+                    points.push(*path);
+                    events.extend(self.set_selection(vec![feature.clone()], points));
                     self.points.clone()
                 } else {
                     events.extend(self.direct_quiet(feature, vec![*path]));
@@ -2249,6 +2262,21 @@ mod tests {
         assert!(events.is_empty(), "{events:?}");
         assert_eq!(state.continuing(), Some("l"), "the user's continuation goes on");
         assert_eq!(state.draft().len(), 3);
+    }
+
+    #[test]
+    fn a_shift_drag_on_an_unselected_vertex_adds_it_and_drags_them_all() {
+        let mut state = DrawState::new();
+        state.set_features(vec![f("a", DrawGeometry::polygon(vec![[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]))]);
+        state.direct_select("a", vec![CoordPath::at(1)]);
+        state.drag_start_shift(&DrawTarget::Vertex { feature: "a".into(), path: CoordPath::at(2) }, [4.0, 4.0], true);
+        assert_eq!(state.selected_points(), [CoordPath::at(1), CoordPath::at(2)]);
+        state.drag_end([5.0, 5.0]);
+        assert_eq!(state.feature("a").unwrap().geometry.vertices(), &[[0.0, 0.0], [5.0, 1.0], [5.0, 5.0], [0.0, 4.0]]);
+        // Without Shift the same press replaces the selection.
+        state.direct_select("a", vec![CoordPath::at(1)]);
+        state.drag_start(&DrawTarget::Vertex { feature: "a".into(), path: CoordPath::at(3) }, [0.0, 4.0]);
+        assert_eq!(state.selected_points(), [CoordPath::at(3)]);
     }
 }
 

@@ -16,7 +16,7 @@ stable toolchain with [rustup](https://rustup.rs):
 
 ```bash
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-rustc --version     # the current release is built with 1.98.1
+rustc --version     # 1.100 or newer (gpui-pre 0.3.16 needs it)
 ```
 
 You also need the Xcode command-line tools (`xcode-select --install`).
@@ -47,9 +47,9 @@ and Shift+drag to rotate or tilt. At low zoom the map is a globe.
 gpui-maps = "0.9"
 # GPUI from crates.io, renamed so `gpui::` paths work; pin the exact version
 # gpui-maps is built against.
-gpui = { package = "gpui-pre", version = "=0.3.12" }
+gpui = { package = "gpui-pre", version = "=0.3.16" }
 # The platform layer. Keep `font-kit` on: without it macOS renders no text.
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["font-kit"] }
+gpui-platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit"] }
 # MapView fetches and decodes tiles on a Tokio runtime you hand it.
 tokio = { version = "1", features = ["rt-multi-thread"] }
 anyhow = "1"
@@ -84,7 +84,7 @@ fn main() {
             }
             map
         })
-        .expect("open the window");
+        .detach_and_log_err(cx);
     });
     std::mem::forget(runtime); // the app owns the process from here
 }

@@ -1049,6 +1049,41 @@ impl<'a> WorldProjector<'a> {
     }
 }
 
+/// Many places to screen pixels for one camera, off-screen ones included:
+/// [`project_world_outside_frame`] with its frame and anchors built once
+/// instead of per point (`MapView::screen_projector`). Owned, so a host
+/// keeps it for a whole query; it is for the camera it was made from.
+#[derive(Debug, Clone, Copy)]
+pub struct ScreenProjector {
+    camera: Camera,
+    globe_enabled: bool,
+    view_projection: glam::DMat4,
+    /// `None` on a flat frame.
+    tile: Option<TileAnchors>,
+}
+
+impl ScreenProjector {
+    #[must_use]
+    #[allow(dead_code)] // the iOS shell compiles this file without MapView
+    pub(crate) fn new(camera: Camera, globe_enabled: bool) -> Self {
+        let frame = build_globe_frame(&camera).with_globe_enabled(globe_enabled);
+        let anchors = GlobeAnchors::new(&frame);
+        let tile = anchors.for_tile(TileId { z: 0, x: 0, y: 0 }, f64::from(WORLD_SIZE));
+        Self { camera, globe_enabled, view_projection: camera.view_projection_f64(), tile }
+    }
+
+    /// Where `lon`/`lat` is drawn, in logical pixels from the map's top-left,
+    /// even off-screen; `None` for a point the planet hides or one behind
+    /// the camera. The same answer as `MapView::screen_point_unclipped`.
+    #[must_use]
+    pub fn project(&self, lon: f64, lat: f64) -> Option<(f32, f32)> {
+        let world = crate::overlay::geom::lon_lat_to_world(lon, lat);
+        let size = f64::from(WORLD_SIZE);
+        let x = if self.globe_enabled { world.0 + ((self.camera.world_center_f64().x - world.0) / size).round() * size } else { world.0 };
+        WorldProjector { camera: &self.camera, view_projection: self.view_projection, tile: self.tile }.project((x, world.1))
+    }
+}
+
 /// The **world point under a screen pixel** (logical pixels) on the frame
 /// this camera draws, sphere included -- the inverse of
 /// [`project_world_to_screen_on_frame`], and what hover and click picking
@@ -2425,6 +2460,29 @@ mod tests {
                 (cos_sub - cos_direct).abs() < 1e-12,
                 "cos mismatch at y={y}: {cos_sub} vs {cos_direct}"
             );
+        }
+    }
+
+    /// `ScreenProjector` is `project_world_outside_frame` with the frame
+    /// built once: the same answer, bit for bit, for on- and off-screen
+    /// points, across the antimeridian, on the globe and on the flat map.
+    #[test]
+    fn the_screen_projector_matches_the_per_point_projection() {
+        let places = [(13.4, 52.5), (14.9, 53.1), (40.0, 10.0), (179.9, 0.0), (-179.9, 1.0), (-73.98, 40.75), (151.2, -33.9)];
+        // Globe on inside and above its zoom band, off inside and above it.
+        for (zoom, pitch, globe) in
+            [(2.5, 0.0, true), (5.0, 30.0, true), (14.0, 0.0, true), (4.0, 0.0, false), (14.0, 0.0, false), (14.0, 55.0, false), (8.0, 0.0, false)]
+        {
+            let cam = Camera { pitch, ..camera(zoom) };
+            let projector = ScreenProjector::new(cam, globe);
+            for (lon, lat) in places {
+                let world = crate::overlay::geom::lon_lat_to_world(lon, lat);
+                assert_eq!(
+                    projector.project(lon, lat),
+                    project_world_outside_frame(&cam, globe, world),
+                    "zoom {zoom} pitch {pitch} globe {globe} at {lon},{lat}"
+                );
+            }
         }
     }
 

@@ -681,33 +681,34 @@ fn windowed(args: Args, process_start: Instant) {
 
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(1280.0), px(800.0)), cx);
-        let mut panel_entity = None;
-        cx.open_window(
+        let sources = sources.take().expect("one window");
+        let open = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 titlebar: Some(TitlebarOptions { title: Some("Race dots".into()), ..Default::default() }),
                 ..Default::default()
             },
-            |window, cx| {
-                let sources = sources.take().expect("one window");
-                let panel = cx.new(|cx| RaceMapPanel::with_options(window, cx, sources, options));
-                panel_entity = Some(panel.clone());
-                panel
-            },
-        )
-        .expect("failed to open window");
-        // Frontmost, or the window server never asks it to paint.
-        cx.activate(true);
-        let panel = panel_entity.expect("the window was built");
-        let map = panel.read(cx).map().clone();
-        let opened = Instant::now();
-        if pan {
-            pan_task(map.clone(), at, cx);
-        }
-        if sweep {
-            zoom_sweep_task(map.clone(), panel.clone(), at, mode, cx);
-        }
-        report_task(map, panel, pan, quit_after, process_start, opened, cx);
+            move |window, cx| cx.new(|cx| RaceMapPanel::with_options(window, cx, sources, options)),
+        );
+        // `open_window` builds the window on a later turn (gpui-pre 0.3.16).
+        cx.spawn(async move |cx| {
+            let window = open.await.expect("failed to open window");
+            cx.update(|cx| {
+                // Frontmost, or the window server never asks it to paint.
+                cx.activate(true);
+                let panel = window.entity(cx).expect("the window was built");
+                let map = panel.read(cx).map().clone();
+                let opened = Instant::now();
+                if pan {
+                    pan_task(map.clone(), at, cx);
+                }
+                if sweep {
+                    zoom_sweep_task(map.clone(), panel.clone(), at, mode, cx);
+                }
+                report_task(map, panel, pan, quit_after, process_start, opened, cx);
+            });
+        })
+        .detach();
     });
 }
 

@@ -144,8 +144,8 @@ this section, not by hand.
 
 A seeded synthetic CSV of 1,000,000 rows (~51 MB: `id,lat,lon,category,value,name,flag`, every 1000th row missing
 its longitude) parsed by `overlay::csv::CsvSource::from_bytes`, pushed with `OverlayStore::set_source_csv` onto the
-point path, and indexed. No network and no data, so `--only csv` skips the census data check. Its rows are not
-baselined yet: they print as ungraded until the first `--update-baseline --reps 3 --only csv`.
+point path, and indexed. No network and no data, so `--only csv` skips the census data check.
+Baselined 2026-12-06 (3 reps, load ~4).
 
 | Metric | What it is | Band |
 |---|---|---|
@@ -179,8 +179,8 @@ builds. Re-baseline only this section with `--only explorer`.
 A seeded synthetic MBTiles file: 1024 z14 tiles, each one of the three committed OpenFreeMap tiles
 (`benches/fixtures/`) stored gzipped (~0.2 GB, written to the temp dir and deleted), read through
 `MbtilesSource`'s `TileSource::fetch` (tokio blocking pool, SQLite, gunzip) after one warm-up pass. No network and
-no data. Its rows are not baselined yet: they print as ungraded until the first `--update-baseline --reps 3 --only
-mbtiles`. `demos/mbtiles.rs --measure PATH` times a real file the same way (not graded).
+no data. Baselined 2026-12-06 (3 reps, load ~4). `demos/mbtiles.rs --measure PATH` times a real file the same
+way (not graded).
 
 | Metric | What it is | Band |
 |---|---|---|
@@ -194,8 +194,8 @@ mbtiles`. `demos/mbtiles.rs --measure PATH` times a real file the same way (not 
 A seeded synthetic FlatGeobuf of 1,000,000 points (~171 MB: `id`, `category`, `value`, `name`, clustered over the
 contiguous US) written by `overlay::fgb::write` with a node-size-16 index to the temp dir (deleted afterwards), read
 whole by `FgbSource::from_path`, pushed with `OverlayStore::set_source_fgb` onto the point path, then queried by
-bbox through the index by seek (warm page cache). No network and no data. Its rows are not baselined yet: they
-print as ungraded until the first `--update-baseline --reps 3 --only fgb`.
+bbox through the index by seek (warm page cache). No network and no data.
+Baselined 2026-12-06 (3 reps, load ~4).
 
 | Metric | What it is | Band |
 |---|---|---|
@@ -214,8 +214,8 @@ A seeded synthetic GeoParquet of 1,000,000 points (~73 MB snappy: `id`, `categor
 section's cluster model), Z-order sorted and written by `overlay::geoparquet::write` with a 1.1 bbox covering column in
 31 row groups of 32,768 rows to the temp dir (deleted afterwards), read whole by `GeoParquetSource::from_path`, pushed
 with `OverlayStore::set_source_geoparquet` onto the point path, then read by bbox (row groups skipped by their covering
-statistics, rows filtered by the covering column; warm page cache). No network and no data. Ungraded until the first
-`--update-baseline --reps 3 --only geoparquet`.
+statistics, rows filtered by the covering column; warm page cache). No network and no data.
+Baselined 2026-12-06 (3 reps, load ~4).
 
 | Metric | What it is | Band |
 |---|---|---|
@@ -278,7 +278,7 @@ paths whole (hairline) and the fading trails over them, one set shared by both l
 |---|---|---|
 | `trips.build_ms` | `TripSet::from_trips` (CPU, once per data set) | time |
 | `trips.flights.trips`, `.vertices`, `trips.upload_kb` | The seeded set: trips kept, vertices, bytes uploaded once | **exact** |
-| `trips.push_ms` | The first frame: the upload plus the draw, submit to idle | time |
+| `trips.push_ms` | The first frame: the upload plus the draw, submit to idle. Timed after 300 ms of untimed clears of the same target, which wake the GPU and allocate nothing: without them the row measured the GPU's clock state (31-36 ms after the machine idled, ~22 ms straight after another run, ~15.5 ms once awake, on unchanged code, 2026-12-06). The padded copy, both buffer allocations and the upload stay in the timed frame; the pipelines are built before it, as in an app. Baseline re-taken with the warm-up on 2026-12-06 | time |
 | `trips.globe.frame_ms` | A steady frame (median of 30), the clock one playback step later each time | time |
 | `trips.globe.draws` | Draws per frame (one per layer) | **exact** |
 | `trips.tick_cpu_us` | `TripPipeline::prepare` for a frame where only the clock moved: the per-tick CPU cost | time |
@@ -365,8 +365,7 @@ passes and its first use cost. **Seeded synthetic textures at the real assets' s
 clouds) -- an RGBA8 texture's sampling cost depends on its size and access pattern, not on what the texels show, and
 the section must never need the NASA downloads (the real textures measured the same: 0.34 ms vs 0.33 ms at 2x z3).
 No data, no network, so `--only look` skips the census data check. Built `--features probe,orbits` with the
-satellites demo. Its rows are not baselined yet: they print as ungraded until the first `--update-baseline --reps 3
---only look` on a quiet machine.
+satellites demo. Baselined 2026-12-06 (3 reps, load ~4).
 
 | Metric | What it is | Band |
 |---|---|---|

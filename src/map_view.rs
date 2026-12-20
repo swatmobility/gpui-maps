@@ -8049,8 +8049,8 @@ impl MapView {
     /// Makes the browser layer once: `true` while the map presents through
     /// it. It needs a WebGPU device (a WebGL2 context belongs to one canvas)
     /// and a gpui canvas that really turned transparent when asked
-    /// (`web_layer::canvas_is_premultiplied`: gpui-pre-web 0.3.12 ignores
-    /// the request). Otherwise the window is put back to opaque, the reason
+    /// (`web_layer::canvas_is_premultiplied`: gpui-pre-web before 0.3.16
+    /// ignored the request). Otherwise the window is put back to opaque, the reason
     /// is logged once, and the map keeps the image path for good.
     #[cfg(target_arch = "wasm32")]
     fn start_web_layer(&mut self, window: &mut Window) -> bool {
@@ -9594,6 +9594,15 @@ impl MapView {
         crate::render::globe::project_world_outside_frame(camera, self.globe_enabled, world)
     }
 
+    /// [`Self::screen_point_unclipped`] for many places at once: the
+    /// projection set up once for the current camera, then `project` per
+    /// point. For hit-testing many shapes in one go (`draw`'s
+    /// `feature_ids_at`). Re-take it after the camera moves.
+    #[must_use]
+    pub fn screen_projector(&self) -> crate::render::globe::ScreenProjector {
+        crate::render::globe::ScreenProjector::new(*self.camera_control.camera(), self.globe_enabled)
+    }
+
     /// Emits [`CameraEvent::Moved`] when the camera (or the globe switch)
     /// differs from the last one emitted. Called after each window paint
     /// and each [`Self::render_offscreen`], so a host hears every camera the
@@ -10273,6 +10282,13 @@ impl MapView {
 
     pub fn box_select(&self) -> bool {
         self.box_select
+    }
+
+    /// Whether Shift was held at the last left press on the map: what a
+    /// [`crate::overlay::FeatureDragEvent::DragStart`] host reads to tell a
+    /// Shift+drag (the event itself carries no modifiers).
+    pub fn press_shift(&self) -> bool {
+        self.press_shift
     }
 
     /// Announces the Shift+drag box from `drag` (map pixels).
@@ -22462,20 +22478,10 @@ fn report_paint_phases(frame: u64) {
     }
 }
 
-// `Element`'s own supertrait bound (`pub trait Element: 'static + IntoElement`)
-// requires this: `MapViewElement` (below) delegates to `MapView`'s `Element`
-// methods via `gpui::Element::<method>(view, ...)` with `view: &mut MapView`,
-// which only typechecks if `MapView: Element`, which in turn only typechecks
-// if `MapView: IntoElement`. This impl is not how `MapView` normally reaches
-// the screen in practice (that's `MapViewElement`/`Render` below, which is
-// what a window root or a `.child(...)` call should use), but it cannot be
-// removed while `MapView` implements `Element` directly.
-impl gpui::IntoElement for MapView {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
+// `MapView: IntoElement` (which `Element`'s supertrait bound needs) comes from
+// gpui's blanket `impl<T: Element> IntoElement for T` (gpui-pre 0.3.16); a
+// hand-written impl here would conflict with it. `MapView` still reaches the
+// screen through `MapViewElement`/`Render` below, not as an element itself.
 
 /// Bridges `MapView` (a `gpui::Element`, so it can own persistent
 /// wgpu/native-layer state across frames — see the module doc comment on
@@ -22561,13 +22567,6 @@ impl gpui::Element for MapViewElement {
             );
             view.emit_camera_moved(cx);
         })
-    }
-}
-
-impl gpui::IntoElement for MapViewElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

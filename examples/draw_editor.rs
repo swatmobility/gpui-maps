@@ -198,7 +198,7 @@ fn main() {
             }
             cx.new(|cx| Editor::new(map, window, cx))
         })
-        .expect("open the window");
+        .detach_and_log_err(cx);
     });
     std::mem::forget(runtime); // the app owns the process from here
 }

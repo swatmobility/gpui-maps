@@ -39,6 +39,7 @@
 //! archive is opened (`PmtilesSource::coverage`), so an arbitrary URL opens
 //! on its own data rather than on empty ocean.
 
+use gpui::TaskExt as _;
 use gpui::{px, size, App, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
 use gpui_maps::tile_source::pmtiles::DEMO_ARCHIVE_URL;
 
@@ -91,7 +92,7 @@ fn main() {
                     .unwrap_or_else(|_| panic!("pmtiles_remote's panel root is a FocusedMap"))
             },
         )
-        .expect("failed to open window");
+        .detach_and_log_err(cx);
     });
 
     std::mem::forget(runtime);

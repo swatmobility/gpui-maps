@@ -368,7 +368,8 @@ impl MapDraw {
         let map = self.map.read(cx);
         let style = &self.options.style;
         let reach = (style.point_radius as f32, (style.line_width / 2.0) as f32);
-        self.state.feature_ids_at((x, y), self.options.click_buffer, reach, |p| map.screen_point_unclipped(p[0], p[1]))
+        let projector = map.screen_projector();
+        self.state.feature_ids_at((x, y), self.options.click_buffer, reach, |p| projector.project(p[0], p[1]))
     }
 
     /// The editor's state: features, mode, selection.
@@ -679,7 +680,8 @@ impl MapDraw {
         let events = match event {
             FeatureDragEvent::DragStart { feature, lon_lat } => {
                 let Some(target) = target_of(Some(feature)) else { return };
-                self.state.drag_start(&target, to_lon_lat(*lon_lat))
+                let shift = self.map.read(cx).press_shift();
+                self.state.drag_start_shift(&target, to_lon_lat(*lon_lat), shift)
             }
             FeatureDragEvent::Drag { lon_lat, .. } => {
                 if !self.state.dragging() {

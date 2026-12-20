@@ -123,7 +123,7 @@
 <pre class="term-body"><span class="p">$</span> git clone https://github.com/swatmobility/gpui-maps
 <span class="p">$</span> cd gpui-maps
 <span class="p">$</span> cargo run --release --example hello_map
-<span class="dim">   Compiling gpui-maps v0.9.1
+<span class="dim">   Compiling gpui-maps v0.9.2
     Finished `release` profile [optimized]
      Running `target/release/examples/hello_map`</span></pre>
         </div>
@@ -134,8 +134,8 @@
           <div class="term-bar"><i></i><i></i><i></i><span>zsh</span></div>
 <pre class="term-body"><span class="p">$</span> cargo new my-map &amp;&amp; cd my-map
 <span class="p">$</span> cargo add gpui-maps
-<span class="p">$</span> cargo add gpui-pre@=0.3.12 --rename gpui
-<span class="p">$</span> cargo add gpui-pre-platform@=0.3.12 \
+<span class="p">$</span> cargo add gpui-pre@=0.3.16 --rename gpui
+<span class="p">$</span> cargo add gpui-pre-platform@=0.3.16 \
     --rename gpui-platform -F font-kit
 <span class="p">$</span> cargo add tokio -F rt-multi-thread
 <span class="dim"># put the code below in src/main.rs</span>
@@ -164,7 +164,7 @@
             }
             map
         })
-        .expect(<span class="n">"open the window"</span>);
+        .detach_and_log_err(cx);
     });
     std::mem::forget(runtime); <span class="dim">// the app owns the process from here</span>
 }</pre>
